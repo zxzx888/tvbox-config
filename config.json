@@ -49,14 +49,6 @@
       "filterable": 1
     },
     {
-      "key": "瓜子py",
-      "name": "瓜子秒播",
-      "type": 3,
-      "searchable": 1,
-      "changeable": 1,
-      "api": "./scripts/s05.py"
-    },
-    {
       "key": "袋鼠影视",
       "name": "袋鼠秒播",
       "type": 3,
