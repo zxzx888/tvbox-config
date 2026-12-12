@@ -4,9 +4,17 @@ import sys
 sys.path.append('..') 
 from base.spider import Spider
 import json
+import re
 
 host_url = 'https://frodo.douban.com/api/v2'
 apikey = "?apikey=0ac44ae016490db2204ce0a042db2916"
+
+
+def fix_pic(url):
+	"""豆瓣 img2/img3/img9 有防盗链(无 Referer 返回 418)，统一换成无防盗链的 img1。"""
+	if not url:
+		return url
+	return re.sub(r'img[2-9]\.doubanio\.com', 'img1.doubanio.com', url)
 
 class Spider(Spider):  # 元类 默认的元类 type
 	def getName(self):
@@ -50,7 +58,7 @@ class Spider(Spider):  # 元类 默认的元类 type
 			lists.append({
 				"vod_id": f'msearch:{item.get("type", "")}__{item.get("id", "")}',
 				"vod_name": item['title'],
-				"vod_pic": item['pic']['normal'],
+				"vod_pic": fix_pic(item['pic']['normal']),
 				"vod_remarks": rating
 			})
 		result = {
@@ -94,7 +102,7 @@ class Spider(Spider):  # 元类 默认的元类 type
 			videos.append({
 				"vod_id": f'msearch:{vod.get("type", "")}__{vod.get("id", "")}',
 				"vod_name": vod['title'],
-				"vod_pic": pic,
+				"vod_pic": fix_pic(pic),
 				"vod_remarks": rating
 			})
 
