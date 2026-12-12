@@ -14,7 +14,7 @@
       "key": "豆瓣py",
       "name": "💌┃影视导航[py]",
       "type": 3,
-      "api": "./scripts/s01.js",
+      "api": "./scripts/s01.py",
       "searchable": 0,
       "filterable": 1
     },
