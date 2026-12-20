@@ -1,329 +1,351 @@
 /**
- * OK影视 / CatVodSpider JS版 - 片库网爬虫（性能优化版）
+ * 发布页 https://www.jpyy.com/
  */
 
-const HOST = "https://4k01.pianku.online";
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-const parseAPiUrl = "https://svip.qlplayer.cyou/?url=";
+const baseUrl = 'https://www.x8kb9k8.com';
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36';
+const HEADERS = { 'User-Agent': UA, 'Referer': baseUrl + '/', 'Accept': 'text/html' };
+const PLAY_HEADERS = { 'User-Agent': UA, 'Referer': baseUrl + '/', 'Origin': baseUrl };
 
-const HEADERS = {
-    "User-Agent": UA,
-};
-
-// 预编译高频使用的正则，提升运行效率并节省内存开销
-const VOD_ITEM_REG = /<div class="vod-item">[\s\S]*?<a href="\/voddetail\/(\d+)\.html" title="(.*?)"[\s\S]*?<img src="(.*?)"[\s\S]*?<span class="remarks">(.*?)<\/span>/g;
-const CLEAN_TAG_REG = /<[^>]+>/g;
-const DIRECT_URL_REG = /\.(m3u8|mp4)/i;
-
-function buildUrl(path) {
-    if (!path) return "";
-    if (path.startsWith("http")) return path;
-    return HOST + (path.startsWith("/") ? "" : "/") + path;
+async function init(cfg) { return {}; }
+function destroy() { return {}; }
+function live(u) { return JSON.stringify([]); }
+function proxy(p) { return [404, 'text/plain', 'no proxy']; }
+function sniffer() { return false; }
+function isVideo(url) {
+  const u = String(url || '').split(/[?#]/)[0].toLowerCase();
+  return ['.m3u8', '.mp4', '.mkv', '.flv'].some(function (s) { return u.endsWith(s); });
 }
+async function action(v) { return JSON.stringify({ msg: 'ok' }); }
+function output(v) { return JSON.stringify(v); }
+function str(v) { return v == null ? '' : String(v); }
+function stripTags(s) { return str(s).replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim(); }
 
-function mylog(...args) {
-    console.log(`[片库网]`, ...args);
+function parseRespText(resp) {
+  if (resp == null) return '';
+  if (typeof resp === 'string') return resp;
+  if (typeof resp === 'object') {
+    if (typeof resp.content === 'string') return resp.content;
+    if (typeof resp.data === 'string') return resp.data;
+  }
+  return str(resp);
 }
-
-function getVodList(html) {
-    if (!html) return [];
-    const list = [];
-    VOD_ITEM_REG.lastIndex = 0; // 重置正则索引
-    let match;
-
-    while ((match = VOD_ITEM_REG.exec(html)) !== null) {
-        list.push({
-            vod_id: match[1],
-            vod_name: match[2],
-            vod_pic: buildUrl(match[3]),
-            vod_remarks: match[4].trim()
-        });
+async function httpGet(url) {
+  const r = await req(url, { headers: HEADERS });
+  return parseRespText(r);
+}
+function flightText(html) {
+  const src = str(html || '');
+  const re = /self\.__next_f\.push\(\[1,([\s\S]*?)\]\)<\/script>/g;
+  const parts = [];
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    let c = m[1];
+    try { c = JSON.parse(c); } catch (e) { try { c = JSON.parse('[' + c + ']')[1]; } catch (e2) { c = c.split('\\n').join('\n').split('\\"').join('"'); } }
+    if (typeof c !== 'string') c = str(c);
+    parts.push(c);
+  }
+  return parts.join('\n');
+}
+function extractBalanced(s, start) {
+  const open = s[start];
+  const close = open === '{' ? '}' : ']';
+  let depth = 0, inStr = false, esc = false;
+  for (let i = start; i < s.length; i++) {
+    const ch = s[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+    } else {
+      if (ch === '"') inStr = true;
+      else if (ch === open) depth++;
+      else if (ch === close) { depth--; if (depth === 0) return s.slice(start, i + 1); }
     }
-    mylog(`共提取到 ${list.length} 条数据`);
-    return list;
+  }
+  return '';
 }
-
-async function init(cfg) {
-    mylog("Spider Init Done");
+function extractJsonByKey(text, key) {
+  const pat = '"' + key + '"';
+  let idx = text.indexOf(pat);
+  while (idx >= 0) {
+    let j = idx + pat.length;
+    while (j < text.length && /\s/.test(text[j])) j++;
+    if (text[j] === ':') {
+      j++;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] === '{' || text[j] === '[') {
+        const sub = extractBalanced(text, j);
+        if (sub) { try { return JSON.parse(sub); } catch (e) {} }
+      }
+    }
+    idx = text.indexOf(pat, idx + 1);
+  }
+  return null;
 }
+function mapVodItem(o) {
+  if (!o) return null;
+  const vodId = str(o.vodId != null ? o.vodId : o.id);
+  if (!vodId) return null;
+  let remarks = str(o.vodRemarks || o.vodVersion || o.vodSerial || o.remark || '');
+  if (!remarks && o.vodScore) remarks = str(o.vodScore);
+  return {
+    vod_id: vodId,
+    vod_name: str(o.vodName || o.name || ''),
+    vod_pic: str(o.vodPic || o.img || ''),
+    vod_remarks: remarks,
+    vod_year: str(o.vodYear || ''),
+    vod_area: str(o.vodArea || ''),
+    type_name: str(o.vodClass || o.typeName || '')
+  };
+}
+function parseCardsFallback(html) {
+  const src = str(html || '');
+  const re = /<a[^>]*class="[^"]*content-card[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
+  const list = [];
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    const href = m[1];
+    const inner = m[2];
+    const idm = /(\d{4,})/.exec(href);
+    if (!idm) continue;
+    const vodId = idm[1];
+    if (list.some(function (x) { return x.vod_id === vodId; })) continue;
+    let name = '';
+    const tm = /<div[^>]*class="[^"]*title[^"]*"[^>]*>(.*?)<\/div>/.exec(inner);
+    if (tm) name = stripTags(tm[1]);
+    if (!name) { const am = /alt="([^"]+)"/.exec(inner); if (am) name = am[1]; }
+    if (!name) continue;
+    let pic = '';
+    const imSet = /<img[^>]*srcSet="([^"]+)"/.exec(inner);
+    const imSrc = /<img[^>]*src="([^"]+)"/.exec(inner);
+    const imOrig = /data-original="([^"]+)"/.exec(inner);
+    const bg = /background-image:url\((https?:[^)]+)\)/.exec(inner);
+    const cand = (imOrig && imOrig[1]) || (imSet && imSet[1].split(',')[0].split(' ')[0]) || (imSrc && imSrc[1]) || (bg && bg[1]) || '';
+    if (cand && cand.indexOf('site_logo') < 0 && cand.indexOf('data:') !== 0) pic = cand;
+    let score = '';
+    const sm = /<div[^>]*class="[^"]*score[^"]*"[^>]*>(.*?)<\/div>/.exec(inner);
+    if (sm) score = stripTags(sm[1]);
+    list.push({ vod_id: vodId, vod_name: name, vod_pic: pic, vod_remarks: score });
+    if (list.length >= 48) break;
+  }
+  return list;
+}
+function v(n, val) { return { n: n, v: val == null ? '' : str(val) }; }
 
 async function home(filter) {
-    mylog(`开始加载首页，filter=${filter}`);
-    try {
-        const classes = [
-            { "type_id": "20", "type_name": "电影" },
-            { "type_id": "37", "type_name": "剧集" },
-            { "type_id": "43", "type_name": "动漫" },
-            { "type_id": "45", "type_name": "综艺" }
-        ];
-
-        const filters = {
-            "20": [{
-                "key": "tid",
-                "name": "分类",
-                "value": [
-                    { "n": "全部", "v": "20" },
-                    { "n": "动作片", "v": "21" }, { "n": "喜剧片", "v": "22" },
-                    { "n": "爱情片", "v": "23" }, { "n": "科幻片", "v": "24" },
-                    { "n": "恐怖片", "v": "25" }, { "n": "剧情片", "v": "26" },
-                    { "n": "战争片", "v": "27" }, { "n": "惊悚片", "v": "28" },
-                    { "n": "犯罪片", "v": "29" }, { "n": "冒险篇", "v": "30" },
-                    { "n": "动画片", "v": "31" }, { "n": "悬疑片", "v": "32" },
-                    { "n": "武侠片", "v": "33" }, { "n": "奇幻片", "v": "34" },
-                    { "n": "纪录片", "v": "35" }, { "n": "其他片", "v": "36" }
-                ]
-            }]
-        };
-
-        const res = await req(HOST, { headers: HEADERS });
-        const vodList = getVodList(res.content);
-
-        return JSON.stringify({
-            class: classes,
-            filters: filter ? filters : {},
-            list: vodList
-        });
-    } catch (e) {
-        mylog(e.message);
-        return JSON.stringify({ class: [], list: [] });
-    }
+  const classes = [
+    { type_id: '1', type_name: '电影' },
+    { type_id: '2', type_name: '电视剧' },
+    { type_id: '3', type_name: '综艺' },
+    { type_id: '4', type_name: '动漫' },
+    { type_id: '88', type_name: '短剧' }
+  ];
+  const filters = {
+    '1': [
+      { key: 'class', name: '剧情', value: [v('全部', ''), v('喜剧', '喜剧'), v('动作', '动作'), v('爱情', '爱情'), v('科幻', '科幻'), v('悬疑', '悬疑'), v('奇幻', '奇幻'), v('恐怖', '恐怖'), v('剧情', '剧情'), v('犯罪', '犯罪'), v('动画', '动画'), v('惊悚', '惊悚'), v('战争', '战争'), v('冒险', '冒险'), v('灾难', '灾难'), v('伦理', '伦理'), v('其他', '其他')] },
+      { key: 'area', name: '地区', value: [v('全部', ''), v('中国大陆', '中国大陆'), v('中国香港', '中国香港'), v('中国台湾', '中国台湾'), v('美国', '美国'), v('日本', '日本'), v('韩国', '韩国'), v('印度', '印度'), v('泰国', '泰国'), v('英国', '英国'), v('法国', '法国'), v('其他', '其他')] },
+      { key: 'year', name: '年份', value: [v('全部', ''), v('2026', '2026'), v('2025', '2025'), v('2024', '2024'), v('2023', '2023'), v('2022', '2022'), v('2021', '2021'), v('2020', '2020'), v('2019', '2019'), v('2018', '2018'), v('2017', '2017'), v('2016', '2016'), v('2015', '2015'), v('2014', '2014'), v('2013', '2013'), v('2012', '2012'), v('2011', '2011'), v('2010', '2010'), v('2009~2000', '2009~2000')] },
+      { key: 'lang', name: '语言', value: [v('全部', ''), v('国语', '国语'), v('英语', '英语'), v('粤语', '粤语'), v('韩语', '韩语'), v('日语', '日语'), v('其他', '其他')] }
+    ],
+    '2': [
+      { key: 'type', name: '类型', value: [v('全部', ''), v('国产剧', '14'), v('欧美剧', '15'), v('港台剧', '16'), v('日韩剧', '62'), v('其他剧', '68')] },
+      { key: 'class', name: '剧情', value: [v('全部', ''), v('古装', '古装'), v('战争', '战争'), v('喜剧', '喜剧'), v('家庭', '家庭'), v('犯罪', '犯罪'), v('动作', '动作'), v('奇幻', '奇幻'), v('剧情', '剧情'), v('历史', '历史'), v('短片', '短片'), v('其他', '其他')] },
+      { key: 'area', name: '地区', value: [v('全部', ''), v('中国大陆', '中国大陆'), v('中国香港', '中国香港'), v('中国台湾', '中国台湾'), v('日本', '日本'), v('韩国', '韩国'), v('美国', '美国'), v('泰国', '泰国'), v('其他', '其他')] },
+      { key: 'year', name: '年份', value: [v('全部', ''), v('2026', '2026'), v('2025', '2025'), v('2024', '2024'), v('2023', '2023'), v('2022', '2022'), v('2021', '2021'), v('2020', '2020'), v('2019', '2019'), v('2018', '2018'), v('2017', '2017'), v('2016', '2016'), v('2015', '2015'), v('2014', '2014'), v('2013', '2013'), v('2012', '2012'), v('2011', '2011'), v('2010', '2010')] },
+      { key: 'lang', name: '语言', value: [v('全部', ''), v('国语', '国语'), v('英语', '英语'), v('粤语', '粤语'), v('韩语', '韩语'), v('日语', '日语'), v('泰语', '泰语'), v('其他', '其他')] }
+    ],
+    '3': [
+      { key: 'type', name: '类型', value: [v('全部', ''), v('国产综艺', '69'), v('港台综艺', '70'), v('日韩综艺', '72'), v('欧美综艺', '73')] },
+      { key: 'class', name: '剧情', value: [v('全部', ''), v('真人秀', '真人秀'), v('音乐', '音乐'), v('脱口秀', '脱口秀')] },
+      { key: 'area', name: '地区', value: [v('全部', ''), v('中国大陆', '中国大陆'), v('中国香港', '中国香港'), v('中国台湾', '中国台湾'), v('日本', '日本'), v('韩国', '韩国'), v('美国', '美国'), v('其他', '其他')] },
+      { key: 'year', name: '年份', value: [v('全部', ''), v('2026', '2026'), v('2025', '2025'), v('2024', '2024'), v('2023', '2023'), v('2022', '2022'), v('2021', '2021'), v('2020', '2020')] },
+      { key: 'lang', name: '语言', value: [v('全部', ''), v('国语', '国语'), v('英语', '英语'), v('粤语', '粤语'), v('韩语', '韩语'), v('日语', '日语'), v('其他', '其他')] }
+    ],
+    '4': [
+      { key: 'type', name: '类型', value: [v('全部', ''), v('国产动漫', '75'), v('日韩动漫', '76'), v('欧美动漫', '77')] },
+      { key: 'class', name: '剧情', value: [v('全部', ''), v('喜剧', '喜剧'), v('科幻', '科幻'), v('热血', '热血'), v('冒险', '冒险'), v('动作', '动作'), v('运动', '运动'), v('战争', '战争'), v('动画', '动画')] },
+      { key: 'area', name: '地区', value: [v('全部', ''), v('中国大陆', '中国大陆'), v('日本', '日本'), v('美国', '美国'), v('其他', '其他')] },
+      { key: 'year', name: '年份', value: [v('全部', ''), v('2026', '2026'), v('2025', '2025'), v('2024', '2024'), v('2023', '2023'), v('2022', '2022'), v('2021', '2021'), v('2020', '2020'), v('2019', '2019'), v('2018', '2018'), v('2017', '2017'), v('2016', '2016'), v('2015', '2015'), v('2014', '2014'), v('2013', '2013'), v('2012', '2012'), v('2011', '2011'), v('2010', '2010')] },
+      { key: 'lang', name: '语言', value: [v('全部', ''), v('国语', '国语'), v('英语', '英语'), v('日语', '日语'), v('其他', '其他')] }
+    ],
+    '88': [
+      { key: 'type', name: '类型', value: [v('全部', ''), v('喜剧', '100'), v('奇幻', '99'), v('惊悚', '98'), v('悬疑', '97'), v('古装', '96'), v('爱情', '95'), v('剧情', '94')] },
+      { key: 'class', name: '剧情', value: [v('全部', ''), v('逆袭', '逆袭'), v('甜宠', '甜宠'), v('虐恋', '虐恋'), v('穿越', '穿越'), v('重生', '重生'), v('剧情', '剧情'), v('科幻', '科幻'), v('武侠', '武侠'), v('爱情', '爱情'), v('动作', '动作'), v('战争', '战争'), v('冒险', '冒险'), v('其他', '其他')] },
+      { key: 'year', name: '年份', value: [v('全部', ''), v('2026', '2026'), v('2025', '2025'), v('2024', '2024'), v('2023', '2023'), v('2022', '2022'), v('2021', '2021'), v('2020', '2020'), v('更早', '更早')] }
+    ]
+  };
+  return output({ class: classes, filters: filters });
 }
 
 async function homeVod() {
-    mylog("获取首页推荐视频");
-    try {
-        const res = await req(HOST, { headers: HEADERS });
-        const vodList = getVodList(res.content);
-        return JSON.stringify({ list: vodList });
-    } catch (e) {
-        mylog(e.message);
-        return JSON.stringify({ list: [] });
+  try {
+    const html = await httpGet(baseUrl + '/');
+    const ft = flightText(html);
+    const keys = ['homeNewMoviePageData', 'homeBroadcastPageData', 'newestTvPageData', 'newestVarietyPageData', 'newestCartoonPageData', 'newestShortTvPageData'];
+    let list = [];
+    const seen = {};
+    for (const k of keys) {
+      const o = extractJsonByKey(ft, k);
+      const arr = o && o.list ? o.list : null;
+      if (arr) {
+        for (const it of arr.slice(0, 6)) { const m = mapVodItem(it); if (m && !seen[m.vod_id]) { seen[m.vod_id] = 1; list.push(m); } }
+      }
+      if (list.length >= 12) break;
     }
+    if (!list.length) list = parseCardsFallback(html);
+    return output({ list: list.slice(0, 24) });
+  } catch (e) { return output({ list: [] }); }
+}
+
+function buildCategoryUrl(tid, pg, extend) {
+  extend = extend || {};
+  let url = baseUrl + '/vod/show/id/' + encodeURIComponent(str(tid || '1'));
+  const t = str(extend.type || '').trim();
+  const c = str(extend.class || '').trim();
+  const a = str(extend.area || '').trim();
+  const y = str(extend.year || '').trim();
+  const l = str(extend.lang || '').trim();
+  if (t) url += '/type/' + encodeURIComponent(t);
+  if (c) url += '/class/' + encodeURIComponent(c);
+  if (a) url += '/area/' + encodeURIComponent(a);
+  if (y) url += '/year/' + encodeURIComponent(y);
+  if (l) url += '/lang/' + encodeURIComponent(l);
+  const page = parseInt(pg, 10) || 1;
+  if (page > 1) url += '/page/' + page;
+  return { url: url, page: page };
 }
 
 async function category(tid, pg, filter, extend) {
-    let realTid = (extend && extend.tid) ? extend.tid : tid;
-    const page = pg || "1";
-    const url = page === "1" ? `${HOST}/vodtype/${realTid}.html` : `${HOST}/vodtype/${realTid}-${page}.html`;
-
-    mylog(`请求分类 URL: ${url}`);
-    try {
-        const res = await req(url, { headers: HEADERS });
-        const html = res.content;
-        const vodList = getVodList(html);
-
-        let pagecount = parseInt(page) + 1;
-        let total = 0;
-        const pageMatch = html.match(/尾页.*?href=".*?-(\d+)\.html"/);
-        if (pageMatch) {
-            pagecount = parseInt(pageMatch[1]);
-            total = pagecount * 24;
-        }
-
-        return JSON.stringify({
-            list: vodList,
-            page: parseInt(page),
-            pagecount: pagecount,
-            limit: 24,
-            total: total
-        });
-    } catch (e) {
-        mylog(e.message);
-        return JSON.stringify({ list: [], page: 1, pagecount: 1, limit: 24, total: 0 });
+  extend = extend || {};
+  const built = buildCategoryUrl(tid, pg, extend);
+  const page = built.page;
+  try {
+    const html = await httpGet(built.url);
+    const ft = flightText(html);
+    const vd = extractJsonByKey(ft, 'videoList');
+    const data = vd && vd.data ? vd.data : vd;
+    if (data && Array.isArray(data.list) && data.list.length) {
+      const list = [];
+      for (const it of data.list) { const m = mapVodItem(it); if (m) list.push(m); }
+      return output({ list: list, page: Number(data.pageNum) || page, pagecount: Number(data.totalPage) || 1, limit: Number(data.pageSize) || 48, total: Number(data.totalCount) || list.length });
     }
+    const fb = parseCardsFallback(html);
+    return output({ list: fb, page: page, pagecount: fb.length ? page + 1 : 1, limit: 48, total: fb.length ? 9999 : 0 });
+  } catch (e) { return output({ list: [], page: page, pagecount: 1, limit: 48, total: 0 }); }
 }
 
+function detailId(v) { const m = /(\d{4,})/.exec(str(v)); return m ? m[1] : str(v).trim(); }
+
 async function detail(id) {
-    const url = `${HOST}/voddetail/${id}.html`;
-    mylog(`获取详情页 URL: ${url}`);
-
-    try {
-        const res = await req(url, { headers: HEADERS });
-        const html = res.content || "";
-
-        const getMatch = (re) => {
-            const m = html.match(re);
-            return m ? m[1].trim() : "";
-        };
-
-        const title = getMatch(/<h1[^>]*class="detail-title"[^>]*>(.*?)(?:<span|<\/h1>)/s);
-        let pic = getMatch(/class="detail-poster"[^>]*>[\s\S]*?<img src="(.*?)"/);
-        if (pic) pic = buildUrl(pic);
-
-        const remarks = getMatch(/class="detail-remarks"[^>]*>(.*?)<\/span>/);
-        const content = getMatch(/class="detail-desc"[^>]*>[\s\S]*?<p>(.*?)<\/p>/);
-
-        // 提取演员元数据
-        let director = "", actor = "", area = "", year = "";
-        const metaRegex = /<(?:span|p|div)[^>]*>(导演|主演|地区|年份)[：:](.*?)(?:<\/span>|<\/p>|<\/div>)/g;
-        let metaMatch;
-        while ((metaMatch = metaRegex.exec(html)) !== null) {
-            const key = metaMatch[1];
-            const val = metaMatch[2].replace(CLEAN_TAG_REG, "").trim();
-            if (key === "导演") director = val;
-            else if (key === "主演") actor = val;
-            else if (key === "地区") area = val;
-            else if (key === "年份") year = val;
+  const vid = detailId(id);
+  try {
+    const html = await httpGet(baseUrl + '/detail/' + vid);
+    const ft = flightText(html);
+    const get = function (k) {
+      let m = new RegExp('"' + k + '":"(.*?)"').exec(ft);
+      if (m) { try { return JSON.parse('"' + m[1] + '"'); } catch (e) { return m[1]; } }
+      const m2 = new RegExp('"' + k + '":([^,}\\]]+)').exec(ft);
+      return m2 ? m2[1].replace(/^"|"$/g, '') : '';
+    };
+    const vodName = get('vodName');
+    if (!vodName && ft.indexOf('episodeList') < 0) return output({ list: [] });
+    const vodId = get('vodId') || vid;
+    const pic = get('vodPic');
+    const actor = get('vodActor');
+    const director = get('vodDirector');
+    const contentRaw = get('vodContent') || get('vodBlurb');
+    const area = get('vodArea');
+    const lang = get('vodLang');
+    let year = get('vodYear') || get('vodPubdate');
+    const ym = /(\d{4})/.exec(str(year));
+    if (ym) year = ym[1];
+    const vclass = get('vodClass') || get('typeName');
+    let remarks = str(get('vodRemarks') || get('vodVersion') || get('vodSerial'));
+    const serial = get('vodSerial');
+    const total = get('vodTotal');
+    if (!remarks) { if (serial && total) remarks = '(' + serial + '/' + total + ')'; else if (serial) remarks = '(' + serial + ')'; }
+    let eps = [];
+    const epArr = extractJsonByKey(ft, 'episodeList');
+    if (Array.isArray(epArr)) eps = epArr;
+    else {
+      const em = /"episodeList":\[([\s\S]*?)\]/.exec(ft);
+      if (em) {
+        try { eps = JSON.parse('[' + em[1] + ']'); }
+        catch (e) {
+          const re2 = /"nid":(\d+),"name":"(.*?)"/g;
+          let mm; while ((mm = re2.exec(em[1])) !== null) eps.push({ nid: mm[1], name: mm[2] });
         }
-
-        // 提取播放线路
-        const playFromList = [];
-        const tabRegex = /class="source-tab-item[^"]*"[^>]*>(.*?)<\/span>/g;
-        let tabMatch;
-        while ((tabMatch = tabRegex.exec(html)) !== null) {
-            let from = tabMatch[1].trim();
-            if (from.includes("自营4K60帧") || from.includes("自营4k60帧")) {
-                from = `⚡${from}(注意直连)`;
-            }
-            playFromList.push(from);
-        }
-
-        // 优化剧集面板提取：采用分割（split）避免正则跨大段 HTML 回溯
-        const playUrlList = [];
-        const panes = html.split('class="source-pane');
-        
-        for (let i = 1; i < panes.length; i++) {
-            const paneHtml = panes[i].split("</div>")[0] || panes[i];
-            const episodes = [];
-            const epRegex = /href="(\/vodplay\/[^"]+)"[^>]*>(.*?)<\/a>/g;
-            let epMatch;
-
-            while ((epMatch = epRegex.exec(paneHtml)) !== null) {
-                const epName = epMatch[2].replace(CLEAN_TAG_REG, "").strip ? epMatch[2].replace(CLEAN_TAG_REG, "").strip() : epMatch[2].replace(CLEAN_TAG_REG, "").trim();
-                const epUrl = buildUrl(epMatch[1]);
-                episodes.push(`${epName}$${epUrl}`);
-            }
-            if (episodes.length > 0) {
-                playUrlList.push(episodes.join("#"));
-            }
-        }
-
-        // 补充默认线路名
-        if (playFromList.length === 0 && playUrlList.length > 0) {
-            playUrlList.forEach((_, i) => playFromList.push(`线路 ${i + 1}`));
-        }
-
-        const vod = {
-            vod_id: id,
-            vod_name: title,
-            vod_pic: pic,
-            vod_type_name: "",
-            vod_year: year,
-            vod_area: area,
-            vod_remarks: remarks,
-            vod_actor: actor,
-            vod_director: director,
-            vod_content: content,
-            vod_play_from: playFromList.join("$$$"),
-            vod_play_url: playUrlList.join("$$$")
-        };
-
-        mylog(`成功解析视频详情: ${title}`);
-        return JSON.stringify({ list: [vod] });
-    } catch (e) {
-        mylog(e.message);
-        return JSON.stringify({ list: [] });
+      }
     }
+    let playUrl = '';
+    if (eps && eps.length) {
+      const parts = [];
+      for (const ep of eps) {
+        const nid = str(ep.nid || '');
+        let nm = str(ep.name || '正片').replace(/\$/g, '＄').replace(/#/g, '＃');
+        if (!nid) continue;
+        parts.push(nm + '$' + str(vodId) + '_' + nid);
+      }
+      playUrl = parts.join('#');
+    }
+    const vod = { vod_id: str(vodId), vod_name: vodName || ('ID_' + str(vodId)), vod_pic: pic, vod_actor: actor, vod_director: director, vod_content: stripTags(contentRaw), vod_area: area, vod_lang: lang, vod_year: str(year), type_name: vclass, vod_remarks: remarks, vod_play_from: playUrl ? '金牌影院' : '', vod_play_url: playUrl };
+    return output({ list: [vod] });
+  } catch (e) { return output({ list: [] }); }
 }
 
 async function search(key, quick, pg) {
-    const encodedKey = encodeURIComponent(key);
-    const url = `${HOST}/vodsearch/-------------.html?wd=${encodedKey}`;
-    mylog(`开始搜索关键词: ${key} -> URL: ${url}`);
-
-    try {
-        const res = await req(url, { headers: HEADERS });
-        const vodList = getVodList(res.content);
-        return JSON.stringify({
-            list: vodList,
-            page: 1,
-            pagecount: 1
-        });
-    } catch (e) {
-        mylog(e.message);
-        return JSON.stringify({ list: [] });
+  const wd = str(key || '').trim();
+  const page = parseInt(pg, 10) || 1;
+  if (!wd) return output({ list: [], page: page, pagecount: 1, limit: 48, total: 0 });
+  try {
+    let url = baseUrl + '/vod/search/' + encodeURIComponent(wd);
+    if (page > 1) url += '?page=' + page;
+    const html = await httpGet(url);
+    const ft = flightText(html);
+    let rs = extractJsonByKey(ft, 'result');
+    if (rs && rs.list && rs.list.length) {
+      const list = [];
+      for (const it of rs.list) { const m = mapVodItem(it); if (m) list.push(m); }
+      return output({ list: list, page: Number(rs.pageNum) || page, pagecount: Number(rs.totalPage) || 1, limit: Number(rs.pageSize) || 48, total: Number(rs.totalCount) || list.length });
     }
-}
-
-function formatUrl(url) {
-    if (!url) return "";
-    return url.replace(/\\/g, "").replace(/^(https?:\/)((?!\/))/i, "$1/");
-}
-
-function extractConfig(html) {
-    const apiTokenMatch = html.match(/apiToken\s*:\s*["']([^"']+)["']/);
-    return {
-        apiToken: apiTokenMatch ? apiTokenMatch[1] : null
-    };
-}
-
-// 修复判定逻辑 Bug
-function isDirectVideoUrl(url) {
-    return DIRECT_URL_REG.test(url);
-}
-
-async function parseVideoUrl(url) {
-    try {
-        const resoleUrl = parseAPiUrl + url;
-        mylog("解析地址", resoleUrl);
-
-        const html1 = (await req(resoleUrl)).content || "";
-        const { apiToken } = extractConfig(html1);
-
-        if (!apiToken) return "";
-
-        const parseTokenUrl = `https://svip.qlplayer.cyou/api/resolve.php?token=${encodeURIComponent(apiToken)}`;
-        mylog("parseTokenUrl", parseTokenUrl);
-
-        const res = await req(parseTokenUrl);
-        const data = JSON.parse(res.content);
-
-        mylog("data", data);
-        const finalUrl = formatUrl(data.url);
-        mylog("finalUrl", finalUrl);
-        return finalUrl;
-    } catch (e) {
-        mylog("视频解析失败:", e.message);
-        return "";
+    const vd = extractJsonByKey(ft, 'videoList');
+    const data = vd && vd.data ? vd.data : null;
+    if (data && data.list && data.list.length) {
+      const list = [];
+      for (const it of data.list) { const m = mapVodItem(it); if (m) list.push(m); }
+      return output({ list: list, page: Number(data.pageNum) || page, pagecount: Number(data.totalPage) || 1, limit: Number(data.pageSize) || 48, total: Number(data.totalCount) || list.length });
     }
+    const fb = parseCardsFallback(html);
+    return output({ list: fb, page: page, pagecount: fb.length ? page + 1 : 1, limit: 48, total: fb.length ? 9999 : 0 });
+  } catch (e) { return output({ list: [], page: page, pagecount: 1, limit: 48, total: 0 }); }
 }
 
-async function play(flag, id, flags) {
-    const playUrl = buildUrl(id);
-    mylog(`开始获取播放地址: ${playUrl}`);
-    try {
-        const res = await req(playUrl, { headers: HEADERS });
-        const html = res.content || "";
-
-        const match = html.match(/player_aaaa\s*=\s*(\{[\s\S]*?\})/);
-
-        if (match && match[1]) {
-            const playerData = JSON.parse(match[1]);
-            const targetUrl = playerData.url || "";
-
-            if (isDirectVideoUrl(targetUrl)) {
-                mylog("是直连，", targetUrl);
-                return JSON.stringify({ parse: 0, url: targetUrl });
-            }
-
-            const finalPlayUrl = await parseVideoUrl(targetUrl);
-            return JSON.stringify({ parse: 0, url: finalPlayUrl });
-        } else {
-            mylog("未在网页 HTML 中找到 player_aaaa 匹配项");
-        }
-    } catch (e) {
-        mylog(`网络请求失败: ${e.message}`);
-    }
-
-    return JSON.stringify({ parse: 0, url: "" });
+async function play(flag, id, vipFlags) {
+  const s = str(id || '');
+  let vodId = '', nid = '';
+  const m = /(\d+)_(\d+)/.exec(s);
+  if (m) { vodId = m[1]; nid = m[2]; }
+  else { const nums = s.match(/\d+/g) || []; if (nums.length >= 2) { vodId = nums[nums.length - 2]; nid = nums[nums.length - 1]; } }
+  let playPage = s;
+  if (vodId && nid) playPage = baseUrl + '/vod/play/' + vodId + '/sid/' + nid;
+  else if (s.indexOf('http') === 0) playPage = s;
+  try {
+    const html = await httpGet(playPage);
+    const all = flightText(html) + '\n' + str(html);
+    const m3 = /(https?:[^"'\\s<>]+\.m3u8[^"'\\s<>]*)/i.exec(all);
+    if (m3) return output({ parse: 0, url: m3[1], header: PLAY_HEADERS });
+    const mp4 = /(https?:[^"'\\s<>]+\.mp4[^"'\\s<>]*)/i.exec(all);
+    if (mp4) return output({ parse: 0, url: mp4[1], header: PLAY_HEADERS });
+    return output({ parse: 1, url: playPage, header: HEADERS });
+  } catch (e) { return output({ parse: 1, url: playPage, header: HEADERS }); }
 }
 
-export default {
-    init,
-    home,
-    homeVod,
-    category,
-    detail,
-    search,
-    play
-};
+async function homeContent(filter) { return home(filter); }
+async function homeVideoContent() { return homeVod(); }
+async function categoryContent(tid, pg, filter, extend) { return category(tid, pg, filter, extend); }
+async function detailContent(ids) { const id = Array.isArray(ids) ? ids[0] : ids; return detail(id); }
+async function searchContent(key, quick, pg) { return search(key, quick, pg); }
+async function playerContent(flag, id, vipFlags) { return play(flag, id, vipFlags); }
+
+export default { init, home, homeVod, category, detail, search, play, live, proxy, action, sniffer, isVideo, destroy, homeContent, homeVideoContent, categoryContent, detailContent, searchContent, playerContent };
